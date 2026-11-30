@@ -48,6 +48,15 @@ export function linkedinSlug(raw: string | null | undefined): string | null {
 
 const GITHUB_RESERVED = new Set(['orgs', 'about', 'features', 'pricing', 'login', 'join', 'topics', 'explore', 'marketplace', 'settings', 'sponsors']);
 
+/** Stack Overflow user id from a profile URL anywhere in the text, or null. */
+export function stackoverflowUserId(...texts: Array<string | null | undefined>): string | null {
+  for (const t of texts) {
+    const m = t?.match(/stackoverflow\.com\/users\/(\d{1,10})/i);
+    if (m) return m[1];
+  }
+  return null;
+}
+
 /** GitHub username from a profile/repo URL, or null. */
 export function githubUser(raw: string | null | undefined): string | null {
   if (!raw) return null;

@@ -1,11 +1,11 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import type { Pool, PoolClient } from 'pg';
 import type { WorkHistoryEntry } from '../../types.js';
 import { MAX_CONTENT_LINE_SPREAD, TRUST_RULE_VERSION } from './constants.js';
 import { IdentityIndex, identityKeys } from './engine/identity-index.js';
-import { contentLineHashes, extractClaimedYears } from './utils/normalize.js';
+import { contentLineHashes, extractClaimedYears, stackoverflowUserId } from './utils/normalize.js';
 import { findTemplatePhrases } from './utils/placeholders.js';
-import type { CandidateTrustResult, TrustCandidate, TrustSection } from './types.js';
+import type { CandidateTrustResult, JobRef, ResumeSnapshot, TrustCandidate, TrustSection } from './types.js';
 
 export type TrustTrigger = 'saved' | 'upload' | 'manual' | 'nightly';
 
@@ -17,9 +17,12 @@ interface CandidateRow {
   phone: string | null;
   linkedin_url: string | null;
   github_url: string | null;
+  portfolio_url: string | null;
+  skills: unknown;
   location: string | null;
   work_history: unknown;
   data_quality_score: number | null;
+  experience_years: number | null;
   text_hash: string | null;
   raw_text: string | null;
   parse_status: string;
@@ -30,7 +33,7 @@ function asWorkHistory(v: unknown): WorkHistoryEntry[] {
   return Array.isArray(v) ? (v.filter(x => x && typeof x === 'object') as WorkHistoryEntry[]) : [];
 }
 
-export function toTrustCandidate(row: Omit<CandidateRow, 'parse_status' | 'updated_at'>): TrustCandidate {
+export function toTrustCandidate(row: Omit<CandidateRow, 'parse_status' | 'updated_at' | 'experience_years'> & { experience_years?: number | null }): TrustCandidate {
   const workHistory = asWorkHistory(row.work_history);
   const lines: string[] = [];
   for (const w of workHistory) {
@@ -44,7 +47,8 @@ export function toTrustCandidate(row: Omit<CandidateRow, 'parse_status' | 'updat
     email: row.email,
     phone: row.phone,
     linkedinUrl: row.linkedin_url,
-    githubUrl: row.github_url,
+    // The parser sometimes misses the GitHub link; fall back to the first one in the text.
+    githubUrl: row.github_url ?? row.raw_text?.match(/https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9-]{1,39}(?![A-Za-z0-9-])/)?.[0] ?? null,
     location: row.location,
     workHistory,
     dataQualityScore: row.data_quality_score,
@@ -52,14 +56,23 @@ export function toTrustCandidate(row: Omit<CandidateRow, 'parse_status' | 'updat
     claimedYears: extractClaimedYears(row.raw_text),
     contentHashes: contentLineHashes(lines),
     templatePhrases: findTemplatePhrases([row.raw_text ?? '', ...lines].join('\n')),
+    skills: (Array.isArray(row.skills) ? row.skills : [])
+      .map((s: any) => (typeof s === 'string' ? s : s?.name))
+      .filter((s: unknown): s is string => typeof s === 'string')
+      .map(s => s.toLowerCase().trim()),
+    stackoverflowId: stackoverflowUserId(row.portfolio_url, row.linkedin_url, row.github_url, row.raw_text),
   };
 }
 
-const CANDIDATE_COLUMNS = `
-  id, organization_id, name, email, phone, linkedin_url, github_url, location, work_history, data_quality_score,
-  parse_status, updated_at,
+/** Columns for checks. `textLimit` caps how much resume text is loaded (more for the candidates being checked). */
+function candidateColumns(textLimit: number): string {
+  return `
+  id, organization_id, name, email, phone, linkedin_url, github_url, portfolio_url, skills, location, work_history, data_quality_score,
+  experience_years, parse_status, updated_at,
   CASE WHEN length(coalesce(raw_text, '')) >= 200 THEN md5(raw_text) END AS text_hash,
-  left(raw_text, 6000) AS raw_text`;
+  left(raw_text, ${Math.floor(textLimit)}) AS raw_text`;
+}
+const CANDIDATE_COLUMNS = candidateColumns(6000);
 
 /** All comparison keys of one candidate, as (kind, value) rows for candidate_fingerprints. */
 export function fingerprintRows(c: TrustCandidate): Array<{ kind: string; value: string }> {
@@ -68,10 +81,115 @@ export function fingerprintRows(c: TrustCandidate): Array<{ kind: string; value:
   return rows;
 }
 
-export async function loadCandidates(pool: Pool, ids: string[]): Promise<CandidateRow[]> {
+export async function loadCandidates(pool: Pool, ids: string[], textLimit = 6000): Promise<CandidateRow[]> {
   if (!ids.length) return [];
-  const { rows } = await pool.query<CandidateRow>(`SELECT ${CANDIDATE_COLUMNS} FROM candidates WHERE id = ANY($1::uuid[])`, [ids]);
+  const { rows } = await pool.query<CandidateRow>(`SELECT ${candidateColumns(textLimit)} FROM candidates WHERE id = ANY($1::uuid[])`, [ids]);
   return rows;
+}
+
+// ─── Job descriptions to compare against ─────────────────────
+
+interface JobRow {
+  candidate_id: string; id: string; role: string; company: string | null; required_skills: string[] | null;
+  experience_min: number | null; description: string | null; raw_text: string | null;
+}
+
+function toJobRef(r: JobRow, source: JobRef['source']): JobRef {
+  return {
+    id: r.id, role: r.role, company: r.company, requiredSkills: r.required_skills ?? [], experienceMin: r.experience_min,
+    text: [r.description, r.raw_text].filter(Boolean).join('\n').slice(0, 20000) || (r.required_skills ?? []).join('\n'),
+    source,
+  };
+}
+
+const JOB_COLUMNS = `j.id, j.role, j.company, j.required_skills, j.experience_min, j.description, j.raw_text`;
+const MAX_JOBS_PER_CANDIDATE = 3;
+
+/**
+ * The JDs each candidate should be compared with, in priority order: the job picked
+ * on upload, the job of any project they were saved to, then the jobs the matcher
+ * ranked them highest for.
+ */
+export async function loadJobsFor(pool: Pool, candidateIds: string[]): Promise<Map<string, JobRef[]>> {
+  const out = new Map<string, JobRef[]>();
+  if (!candidateIds.length) return out;
+  const [picked, project, matched] = await Promise.all([
+    pool.query<JobRow>(`SELECT tc.candidate_id, ${JOB_COLUMNS} FROM trust_candidates tc JOIN jobs j ON j.id = tc.job_id
+                        WHERE tc.candidate_id = ANY($1::uuid[])`, [candidateIds]),
+    pool.query<JobRow>(`SELECT DISTINCT ON (pc.candidate_id, j.id) pc.candidate_id, ${JOB_COLUMNS}
+                        FROM project_candidates pc JOIN projects p ON p.id = pc.project_id JOIN jobs j ON j.id = p.job_id
+                        WHERE pc.candidate_id = ANY($1::uuid[])`, [candidateIds]),
+    pool.query<JobRow>(`SELECT * FROM (
+                          SELECT rc.candidate_id, ${JOB_COLUMNS},
+                                 row_number() OVER (PARTITION BY rc.candidate_id ORDER BY rc.total_score DESC) AS rn
+                          FROM ranked_candidates rc JOIN jobs j ON j.id = rc.job_id
+                          WHERE rc.candidate_id = ANY($1::uuid[])) x WHERE rn <= 2`, [candidateIds]),
+  ]);
+  const add = (rows: JobRow[], source: JobRef['source']) => {
+    for (const r of rows) {
+      const list = out.get(r.candidate_id) ?? [];
+      if (list.length < MAX_JOBS_PER_CANDIDATE && !list.some(j => j.id === r.id)) list.push(toJobRef(r, source));
+      out.set(r.candidate_id, list);
+    }
+  };
+  add(picked.rows, 'picked');
+  add(project.rows, 'project');
+  add(matched.rows, 'matched');
+  return out;
+}
+
+// ─── Resume versions ─────────────────────────────────────────
+
+function snapshotOf(row: CandidateRow): { hash: string; snapshot: Record<string, unknown> } {
+  const c = toTrustCandidate(row);
+  const snapshot = {
+    name: row.name, email: row.email, experienceYears: row.experience_years ?? null, claimedYears: c.claimedYears,
+    workHistory: c.workHistory, skills: c.skills,
+  };
+  const hash = row.text_hash ?? createHash('md5').update(JSON.stringify([snapshot.workHistory, snapshot.skills])).digest('hex');
+  return { hash, snapshot };
+}
+
+/** Stores the current resume of these candidates as a version (no-op if that content is already stored). */
+export async function recordResumeVersions(pool: Pool, rows: CandidateRow[], source: string): Promise<void> {
+  const parsed = rows.filter(r => r.parse_status === 'completed' && (asWorkHistory(r.work_history).length || r.text_hash));
+  if (!parsed.length) return;
+  const ids: string[] = []; const hashes: string[] = []; const snaps: string[] = [];
+  for (const r of parsed) {
+    const { hash, snapshot } = snapshotOf(r);
+    ids.push(r.id); hashes.push(hash); snaps.push(JSON.stringify(snapshot));
+  }
+  await pool.query(
+    `INSERT INTO candidate_resume_versions (candidate_id, content_hash, source, snapshot)
+     SELECT id, hash, $4, snap::jsonb FROM unnest($1::uuid[], $2::text[], $3::text[]) AS x(id, hash, snap)
+     ON CONFLICT (candidate_id, content_hash) DO NOTHING`,
+    [ids, hashes, snaps, source],
+  );
+}
+
+/** Earlier stored versions of each candidate's resume (newest first, excluding the current one). */
+export async function loadPreviousVersions(pool: Pool, rows: CandidateRow[]): Promise<Map<string, ResumeSnapshot[]>> {
+  const out = new Map<string, ResumeSnapshot[]>();
+  if (!rows.length) return out;
+  const current = new Map(rows.map(r => [r.id, snapshotOf(r).hash]));
+  const { rows: versions } = await pool.query<{ candidate_id: string; content_hash: string; snapshot: any; recorded_at: Date; source: string }>(
+    `SELECT candidate_id, content_hash, snapshot, recorded_at, source FROM candidate_resume_versions
+     WHERE candidate_id = ANY($1::uuid[]) ORDER BY recorded_at DESC`,
+    [rows.map(r => r.id)],
+  );
+  for (const v of versions) {
+    if (current.get(v.candidate_id) === v.content_hash) continue;
+    const list = out.get(v.candidate_id) ?? [];
+    if (list.length >= 3) continue;
+    list.push({
+      kind: 'version', recordedAt: new Date(v.recorded_at).toISOString(),
+      label: `the version uploaded ${new Date(v.recorded_at).toISOString().slice(0, 10)}`,
+      experienceYears: v.snapshot.experienceYears ?? null, claimedYears: v.snapshot.claimedYears ?? null,
+      workHistory: Array.isArray(v.snapshot.workHistory) ? v.snapshot.workHistory : [], skills: Array.isArray(v.snapshot.skills) ? v.snapshot.skills : [],
+    });
+    out.set(v.candidate_id, list);
+  }
+  return out;
 }
 
 /** Replaces the stored fingerprints of these (parsed) candidates. */
@@ -118,7 +236,9 @@ export async function writeFingerprints(pool: Pool, rows: CandidateRow[]): Promi
  * Fingerprints parsed candidates that are new or changed since they were last
  * fingerprinted. Returns how many were refreshed. `limit` caps the work per call.
  */
-export async function refreshStaleFingerprints(pool: Pool, opts: { limit?: number; pageSize?: number; onProgress?: (n: number) => void } = {}): Promise<number> {
+export async function refreshStaleFingerprints(
+  pool: Pool, opts: { limit?: number; pageSize?: number; onlyNew?: boolean; onProgress?: (n: number) => void } = {},
+): Promise<number> {
   const limit = opts.limit ?? Infinity;
   const pageSize = opts.pageSize ?? 500;
   let done = 0;
@@ -128,9 +248,9 @@ export async function refreshStaleFingerprints(pool: Pool, opts: { limit?: numbe
       `SELECT c.id FROM candidates c
        LEFT JOIN candidate_fingerprint_state s ON s.candidate_id = c.id
        WHERE c.parse_status = 'completed' AND c.id > $1
-         AND (s.candidate_id IS NULL OR s.source_updated_at < c.updated_at)
+         AND (s.candidate_id IS NULL OR (NOT $3 AND s.source_updated_at < c.updated_at))
        ORDER BY c.id LIMIT $2`,
-      [lastId, Math.min(pageSize, limit - done)],
+      [lastId, Math.min(pageSize, limit - done), opts.onlyNew === true],
     );
     if (!stale.length) break;
     await writeFingerprints(pool, await loadCandidates(pool, stale.map(r => r.id)));
@@ -216,13 +336,15 @@ export async function buildFullIndex(pool: Pool, opts: { pageSize?: number; onPr
 /** Adds candidates to the Trust Check queue (keeps the first trigger if already there). */
 export async function enrollCandidates(
   pool: Pool, candidateIds: string[], trigger: Exclude<TrustTrigger, 'nightly'>, requestedBy: string | null,
+  jobId: string | null = null,
 ): Promise<void> {
   if (!candidateIds.length) return;
+  // A job picked on this check replaces any earlier pick; otherwise the earlier pick is kept.
   await pool.query(
-    `INSERT INTO trust_candidates (candidate_id, organization_id, first_trigger, requested_by)
-     SELECT c.id, c.organization_id, $2, $3 FROM candidates c WHERE c.id = ANY($1::uuid[])
-     ON CONFLICT (candidate_id) DO NOTHING`,
-    [candidateIds, trigger, requestedBy],
+    `INSERT INTO trust_candidates (candidate_id, organization_id, first_trigger, requested_by, job_id)
+     SELECT c.id, c.organization_id, $2, $3, $4 FROM candidates c WHERE c.id = ANY($1::uuid[])
+     ON CONFLICT (candidate_id) DO UPDATE SET job_id = COALESCE(EXCLUDED.job_id, trust_candidates.job_id)`,
+    [candidateIds, trigger, requestedBy, jobId],
   );
 }
 
@@ -253,6 +375,7 @@ export async function finishRun(
  */
 export async function saveResults(
   pool: Pool, runId: string, results: CandidateTrustResult[], orgOf: (id: string) => string | null, comparedAgainst?: number,
+  jobsOf: (id: string) => Array<{ id: string; role: string; company: string | null; source: string }> = () => [],
 ): Promise<void> {
   if (!results.length) return;
   const client: PoolClient = await pool.connect();
@@ -281,8 +404,8 @@ export async function saveResults(
         [r.candidateId, r.sections, r.signals.map(s => s.fingerprint)],
       );
       await client.query(
-        `UPDATE trust_candidates SET checklist = $2, compared_against = $3 WHERE candidate_id = $1`,
-        [r.candidateId, JSON.stringify(r.checklist), comparedAgainst ?? null],
+        `UPDATE trust_candidates SET checklist = $2, compared_against = $3, verdict = $4, remark = $5, jobs_compared = $6 WHERE candidate_id = $1`,
+        [r.candidateId, JSON.stringify(r.checklist), comparedAgainst ?? null, r.verdict, r.remark, JSON.stringify(jobsOf(r.candidateId))],
       );
     }
     // Refresh the queue's per-candidate counts (dismissed / false-positive signals don't count).

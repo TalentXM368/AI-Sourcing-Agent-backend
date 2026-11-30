@@ -17,7 +17,7 @@ import { runFullCandidatePipeline } from '../services/candidate-pipeline.js'
 import { runFullJobPipeline } from '../services/jd-pipeline.js'
 import { indexCandidateToQdrant } from '../utils/qdrant-indexing.js'
 import { trustCheckSafely } from '../modules/candidate-trust/service.js'
-import { enrollCandidates, markCandidates } from '../modules/candidate-trust/repository.js'
+import { enrollCandidates, loadCandidates, markCandidates, recordResumeVersions } from '../modules/candidate-trust/repository.js'
 
 export const uploadRouter = Router()
 
@@ -900,8 +900,10 @@ uploadRouter.post('/resumes', async (req: Request, res: Response) => {
   try {
     // trust_check: uploaded from the Trust Check section. Those resumes are checked after parsing,
     // and are never deleted as duplicates (a re-used email is exactly what the check looks for).
-    const { files, trust_check } = req.body as { files: Array<{ name: string, buffer: string, mimetype: string }>, trust_check?: boolean }
+    const { files, trust_check, job_id } = req.body as { files: Array<{ name: string, buffer: string, mimetype: string }>, trust_check?: boolean, job_id?: string }
     const trustCheck = trust_check === true
+    // Optional job to compare the uploaded resumes with (Trust Check upload).
+    const trustJobId = trustCheck && typeof job_id === 'string' && /^[0-9a-f-]{36}$/i.test(job_id) ? job_id : null
     console.log(`[Upload] ${Array.isArray(files) ? files.length : 0} file(s) received${trustCheck ? ' for Trust Check' : ''}`)
 
     if (!files || !Array.isArray(files) || files.length === 0) {
@@ -929,6 +931,8 @@ uploadRouter.post('/resumes', async (req: Request, res: Response) => {
           // Trust Check: read the file that was just uploaded into the existing record,
           // instead of checking whatever an older (possibly badly parsed) upload left there.
           console.log(`[Upload] Re-reading existing file for Trust Check: ${file.name}`)
+          // Keep the current content as a version before the new file overwrites it.
+          try { await recordResumeVersions(pool, await loadCandidates(pool, [existing.id]), 'before_reupload') } catch (e) { console.error('[Upload] version save failed:', String(e)) }
           await db.updateTable('candidates')
             .set({ parse_status: 'processing', parse_error: null, updated_at: new Date() })
             .where('id', '=', existing.id)
@@ -966,7 +970,7 @@ uploadRouter.post('/resumes', async (req: Request, res: Response) => {
       // Show new uploads in the Trust Check queue right away (as 'pending' until parsed),
       // and check files that were uploaded before using their existing record.
       // Show uploads in the Trust Check queue right away; each is checked once it has been read.
-      try { await enrollCandidates(pool, [...candidateIds, ...alreadyUploadedIds], 'upload', req.auth!.id) } catch (e) { console.error('[Upload] trust enroll failed:', String(e)) }
+      try { await enrollCandidates(pool, [...candidateIds, ...alreadyUploadedIds], 'upload', req.auth!.id, trustJobId) } catch (e) { console.error('[Upload] trust enroll failed:', String(e)) }
     }
     res.json({ uploaded: filesToProcess.length, failed: 0, skipped, errors: [], processing: filesToProcess.length > 0, candidateIds, existingCandidateIds: alreadyUploadedIds })
 

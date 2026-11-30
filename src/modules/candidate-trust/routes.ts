@@ -2,9 +2,12 @@ import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { pool } from '../../db/index.js';
 import { MAX_CHECK_BATCH, runTrustCheck } from './service.js';
+import { workAuthRouter } from './workauth/routes.js';
+import { deleteWorkAuthData } from './workauth/repository.js';
 
 /** Mounted at /api/trust. */
 export const trustRouter = Router();
+trustRouter.use(workAuthRouter);
 
 const REVIEW_STATUSES = ['unreviewed', 'accepted', 'dismissed', 'false_positive', 'needs_info'] as const;
 
@@ -34,15 +37,42 @@ function handleError(res: Response, err: unknown, what: string): void {
 }
 
 // ─── POST /api/trust/check  { candidate_ids } ──────────────────
-const CheckSchema = z.object({ candidate_ids: z.array(z.string().uuid()).min(1).max(MAX_CHECK_BATCH) });
+const CheckSchema = z.object({ candidate_ids: z.array(z.string().uuid()).min(1).max(MAX_CHECK_BATCH), job_id: z.string().uuid().nullish() });
 
 trustRouter.post('/check', async (req: Request, res: Response) => {
   try {
-    const { candidate_ids } = CheckSchema.parse(req.body);
+    const { candidate_ids, job_id } = CheckSchema.parse(req.body);
     const ids = await scopeToOrg(req, candidate_ids);
     if (!ids.length) { res.status(404).json({ error: 'No matching candidates' }); return; }
-    res.json(await runTrustCheck(pool, ids, { trigger: 'manual', requestedBy: req.auth?.id }));
+    res.json(await runTrustCheck(pool, ids, { trigger: 'manual', requestedBy: req.auth?.id, jobId: job_id ?? null }));
   } catch (err) { handleError(res, err, 'run trust check'); }
+});
+
+// ─── DELETE /api/trust/candidates  { candidate_ids } ───────────
+// Removes candidates from Trust Check: their findings, checklist, work-authorization
+// details and documents. The candidate record itself stays in the database.
+const RemoveSchema = z.object({ candidate_ids: z.array(z.string().uuid()).min(1).max(500) });
+
+trustRouter.delete('/candidates', async (req: Request, res: Response) => {
+  try {
+    const ids = await scopeToOrg(req, RemoveSchema.parse(req.body).candidate_ids);
+    if (!ids.length) { res.status(404).json({ error: 'No matching candidates' }); return; }
+    const documents = await deleteWorkAuthData(pool, ids);
+    const client = await pool.connect();
+    let removed = 0;
+    try {
+      await client.query('BEGIN');
+      await client.query(`DELETE FROM trust_signals WHERE candidate_id = ANY($1::uuid[])`, [ids]);
+      removed = (await client.query(`DELETE FROM trust_candidates WHERE candidate_id = ANY($1::uuid[])`, [ids])).rowCount ?? 0;
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+    res.json({ removed, documentsDeleted: documents });
+  } catch (err) { handleError(res, err, 'remove candidates from Trust Check'); }
 });
 
 // ─── POST /api/trust/projects/:projectId/check ─────────────────
@@ -81,9 +111,10 @@ trustRouter.get('/candidates', async (req: Request, res: Response) => {
     const { rows } = await pool.query(
       `SELECT tc.candidate_id AS id, c.name, c.headline, c.location, c.email, c.parse_status,
               tc.first_trigger AS trigger, tc.status, tc.last_checked_at, tc.created_at,
-              tc.open_high, tc.open_medium, tc.open_low, tc.open_info,
-              jsonb_array_length(tc.checklist) AS checks_total,
-              (SELECT count(*)::int FROM jsonb_array_elements(tc.checklist) e WHERE e->>'status' = 'skipped') AS checks_skipped,
+              tc.open_high, tc.open_medium, tc.open_low, tc.open_info, tc.verdict,
+              (SELECT count(*)::int FROM jsonb_array_elements(tc.checklist) e WHERE e->>'section' IS DISTINCT FROM 'workauth') AS checks_total,
+              (SELECT count(*)::int FROM jsonb_array_elements(tc.checklist) e
+                 WHERE e->>'status' = 'skipped' AND e->>'section' IS DISTINCT FROM 'workauth') AS checks_skipped,
               c.data_quality_score,
               count(*) OVER() AS total
        FROM trust_candidates tc JOIN candidates c ON c.id = tc.candidate_id
@@ -103,7 +134,7 @@ trustRouter.get('/candidates/:id', async (req: Request, res: Response) => {
     if (!(await scopeToOrg(req, [id])).length) { res.status(404).json({ error: 'Candidate not found' }); return; }
     const [status, signals] = await Promise.all([
       pool.query(`SELECT first_trigger AS trigger, status, last_checked_at, open_high, open_medium, open_low, open_info,
-                         checklist, compared_against
+                         checklist, compared_against, verdict, remark, jobs_compared, job_id
                   FROM trust_candidates WHERE candidate_id = $1`, [id]),
       pool.query(
         `SELECT s.id, s.section, s.signal_type, s.severity, s.engine, s.title, s.explanation, s.evidence,

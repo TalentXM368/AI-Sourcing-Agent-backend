@@ -29,8 +29,13 @@ import {
   buildFullIndex, evaluateCandidate, recheckTrackedCandidates, refreshStaleFingerprints, runTrustCheck,
   TRUST_RULE_VERSION, type TrustSection, type TrustSignal,
 } from '../src/modules/candidate-trust/index.js';
+import { buildVocabulary } from '../src/modules/candidate-trust/online/vocabulary.js';
+import { purgeExpiredDocuments } from '../src/modules/candidate-trust/workauth/repository.js';
 
-const MIGRATION = resolve(__dirname, '../prisma/migrations/20261125120000_candidate_trust/migration.sql');
+const MIGRATIONS = [
+  resolve(__dirname, '../prisma/migrations/20261125120000_candidate_trust/migration.sql'),
+  resolve(__dirname, '../prisma/migrations/20261130120000_trust_work_auth/migration.sql'),
+];
 const SAMPLES_PER_TYPE = 15;
 
 function arg(name: string): string | undefined {
@@ -50,8 +55,17 @@ async function fingerprints(): Promise<void> {
   log(`fingerprints refreshed for ${n} candidate(s)`);
 }
 
+async function vocabulary(): Promise<void> {
+  await requireTables();
+  const n = await buildVocabulary(pool, docs => { if (docs % 2000 === 0) log(`read ${docs} resumes`); });
+  log(`word list rebuilt: ${n} words`);
+}
+
 async function nightly(): Promise<void> {
   await fingerprints();
+  await vocabulary();
+  const purged = await purgeExpiredDocuments(pool).catch(err => { log(`document purge skipped: ${String(err).slice(0, 120)}`); return 0; });
+  if (purged) log(`deleted ${purged} work-authorization document(s) past retention`);
   const r = await recheckTrackedCandidates(pool, (done, total) => log(`re-checked ${done}/${total}`));
   log(`nightly re-check done: ${r.checked} candidate(s), ${r.signals} signal(s)`);
 }
@@ -101,13 +115,14 @@ async function audit(): Promise<void> {
 
 async function main(): Promise<void> {
   const [cmd, ...rest] = process.argv.slice(2);
-  if (cmd === 'migrate') { await pool.query(readFileSync(MIGRATION, 'utf-8')); log('tables are in place'); }
+  if (cmd === 'migrate') { for (const m of MIGRATIONS) await pool.query(readFileSync(m, 'utf-8')); log('tables are in place'); }
   else if (cmd === 'fingerprints') await fingerprints();
   else if (cmd === 'nightly') await nightly();
+  else if (cmd === 'vocabulary') await vocabulary();
   else if (cmd === 'check') await check(rest.filter(a => !a.startsWith('--')));
   else if (cmd === 'audit') await audit();
   else {
-    console.log('Usage: run-trust-check.ts migrate | fingerprints | nightly | check <id...> | audit [--type fake|resume|all] [--limit N]');
+    console.log('Usage: run-trust-check.ts migrate | fingerprints | vocabulary | nightly | check <id...> | audit [--type fake|resume|all] [--limit N]');
     process.exitCode = 1;
   }
 }

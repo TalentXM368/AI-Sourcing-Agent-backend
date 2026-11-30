@@ -101,3 +101,40 @@ CREATE INDEX IF NOT EXISTS trust_signals_related_idx ON trust_signals USING GIN 
 -- many candidates the latest check compared against. Added 2026-11-25.
 ALTER TABLE trust_candidates ADD COLUMN IF NOT EXISTS checklist JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE trust_candidates ADD COLUMN IF NOT EXISTS compared_against INTEGER;
+
+-- Cached public-profile lookups (GitHub, Stack Overflow) for profiles linked on
+-- resumes, so each profile is fetched at most about once a week. Added 2026-11-27.
+CREATE TABLE IF NOT EXISTS trust_online_profiles (
+  platform TEXT NOT NULL CHECK (platform IN ('github', 'stackoverflow')),
+  handle TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('ok', 'not_found')),
+  data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (platform, handle)
+);
+
+-- Earlier versions of each checked candidate's resume, so re-uploads keep history
+-- and changed facts (employers, dates, titles) can be spotted. Added 2026-11-27.
+CREATE TABLE IF NOT EXISTS candidate_resume_versions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  candidate_id UUID NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+  content_hash TEXT NOT NULL,
+  source TEXT NOT NULL,
+  snapshot JSONB NOT NULL,
+  recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (candidate_id, content_hash)
+);
+CREATE INDEX IF NOT EXISTS candidate_resume_versions_candidate_idx ON candidate_resume_versions(candidate_id, recorded_at DESC);
+
+-- The job a candidate is checked against (picked on upload), and the latest verdict + remark.
+ALTER TABLE trust_candidates ADD COLUMN IF NOT EXISTS job_id UUID REFERENCES jobs(id) ON DELETE SET NULL;
+ALTER TABLE trust_candidates ADD COLUMN IF NOT EXISTS verdict TEXT;
+ALTER TABLE trust_candidates ADD COLUMN IF NOT EXISTS remark TEXT;
+ALTER TABLE trust_candidates ADD COLUMN IF NOT EXISTS jobs_compared JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+-- How many resumes contain each word; tells real words from typos for the
+-- "JD typos repeated" check. Rebuilt by run-trust-check.ts vocabulary. Added 2026-11-27.
+CREATE TABLE IF NOT EXISTS trust_vocabulary (
+  word TEXT PRIMARY KEY,
+  df INTEGER NOT NULL
+);
