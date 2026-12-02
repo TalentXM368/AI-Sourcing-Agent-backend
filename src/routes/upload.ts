@@ -949,17 +949,27 @@ uploadRouter.post('/resumes', async (req: Request, res: Response) => {
 
       const candidateId = randomUUID()
       const now = new Date()
-
-      await db.insertInto('candidates').values({
+      const insertPlaceholder = (sourceFile: string) => db.insertInto('candidates').values({
         id: candidateId,
         organization_id: req.auth!.organizationId,
         created_by_id: req.auth!.id,
         name: 'Processing...',
-        source_file: file.name,
+        source_file: sourceFile,
         parse_status: 'processing',
         created_at: now,
         updated_at: now,
       }).execute()
+
+      try {
+        await insertPlaceholder(file.name)
+      } catch (err) {
+        // source_file is unique across ALL users, but the duplicate check above only sees this
+        // user's files. Another user (e.g. the demo account) already has a file with this name:
+        // keep this upload as its own record under a distinct stored name instead of failing.
+        if ((err as { code?: string }).code !== '23505') throw err
+        console.log(`[Upload] File name already used by another user, storing separately: ${file.name}`)
+        await insertPlaceholder(`${file.name} [${candidateId.slice(0, 8)}]`)
+      }
 
       filesToProcess.push({ candidateId, name: file.name, buffer: file.buffer, mimetype: file.mimetype })
     }
