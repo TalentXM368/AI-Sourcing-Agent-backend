@@ -261,6 +261,13 @@ export const pool = new Pool({
   keepAliveInitialDelayMillis: 10000,
 })
 
+// An idle client can be dropped by the network (laptop standby, Neon restart). Without this
+// listener pg re-emits it as an unhandled 'error' and the whole process exits; the pool
+// already discards the broken client and opens a new one on the next query.
+pool.on('error', (err) => {
+  console.warn(`[DB] idle connection dropped (${(err as NodeJS.ErrnoException).code ?? err.message}); reconnecting on next query`)
+})
+
 export const db = new Kysely<Database>({
   dialect: new PostgresDialect({ pool }),
 })
