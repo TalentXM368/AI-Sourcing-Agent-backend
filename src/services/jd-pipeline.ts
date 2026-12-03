@@ -148,7 +148,7 @@ export async function runFullJobPipeline(
   // Phase 6: AI Evaluation — top 25 candidates (LLM-generated summaries)
   await setStage(jobId, 'ai_evaluation', 'running');
   try {
-    const { evaluateCandidateWithLLM } = await import('../scoring/llm-evaluation.js');
+    const { aiFallbackReason, evaluateCandidateWithLLM } = await import('../scoring/llm-evaluation.js');
 
     const rankedRow = await pool.query(
       `SELECT rc.id, rc.candidate_id, rc.total_score, rc.semantic_score, rc.skill_score, rc.experience_score, rc.education_score, rc.explanation, rc.llm_score,
@@ -174,8 +174,10 @@ export async function runFullJobPipeline(
     for (const ranking of rankedRow.rows) {
       const candidateId = ranking.candidate_id;
 
-      // Call LLM for real summary
-      const llmResult = await evaluateCandidateWithLLM(ranking, job);
+      // AI only as a fallback: when the normal score couldn't judge this match
+      // (no embeddings, no required skills on the job, or an unreadable resume).
+      const needsAi = aiFallbackReason(ranking, job, { hasEmbeddings: Number(ranking.semantic_score) > 0 });
+      const llmResult = needsAi ? await evaluateCandidateWithLLM(ranking, job) : null;
 
       // Build confidence from skill match as fallback/supplement
       const skills = Array.isArray(ranking.skills) ? ranking.skills : [];
@@ -226,7 +228,7 @@ export async function runFullJobPipeline(
          VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, 1, NOW())
          ON CONFLICT (job_id, candidate_id)
          DO UPDATE SET display_score = $4, confidence = $5, card_summary = $6, detail_summary = $7, reasoning = $8, provider = $9, version = ai_evaluations.version + 1`,
-        [jobId, candidateId, score, displayScore, JSON.stringify(confidence), cardSummary, detailSummary, JSON.stringify(reasoning), llmResult ? 'pollinations/groq' : 'deterministic'],
+        [jobId, candidateId, score, displayScore, JSON.stringify(confidence), cardSummary, detailSummary, JSON.stringify(reasoning), llmResult ? 'ai-rating' : 'deterministic'],
       );
       evaluated++;
     }

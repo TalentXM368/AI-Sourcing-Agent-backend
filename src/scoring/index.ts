@@ -4,7 +4,7 @@ import { computeSkillScore } from './skills.js'
 import { computeExperienceScore } from './experience.js'
 import { computeEducationScore } from './education.js'
 import { computeClientFitScore } from './client-fit.js'
-import { evaluateCandidateWithLLM, type LLMEvaluation } from './llm-evaluation.js'
+import { aiFallbackReason, evaluateCandidateWithLLM, isMatchAiEnabled, type LLMEvaluation } from './llm-evaluation.js'
 import { computeAtsScore } from './ats.js'
 import { randomUUID } from 'crypto'
 import { getEmbeddingService } from '../modules/vector-intelligence/factory.js'
@@ -269,7 +269,7 @@ export async function enhanceJobScoresWithLLM(jobId: string): Promise<void> {
     .executeTakeFirst()
   if (!job) return
 
-  if (!process.env.GROQ_API_KEY) return
+  if (!isMatchAiEnabled()) return
 
   const ranked = await db.selectFrom('ranked_candidates')
     .select(['candidate_id', 'job_id'])
@@ -290,13 +290,16 @@ export async function enhanceJobScoresWithLLM(jobId: string): Promise<void> {
     const candidate = candidates.get(rc.candidate_id)
     if (!candidate) continue
     try {
-      await scoreCandidateForJob(candidate, await getCandidateVector(rc.candidate_id), jobRow || job, clientContext, jobVec, true)
+      const candVec = await getCandidateVector(rc.candidate_id)
+      // Fallback only: the normal score already covers this candidate.
+      if (!aiFallbackReason(candidate, jobRow || job, { hasEmbeddings: !!(candVec && jobVec) })) continue
+      await scoreCandidateForJob(candidate, candVec, jobRow || job, clientContext, jobVec, true)
       enhanced++
     } catch (err: any) {
-      console.error(`[Scoring] LLM enhance failed for ${candidate.name}:`, err.message)
+      console.error(`[Scoring] LLM enhance failed for ${candidate.id}:`, err.message)
     }
   }
-  console.log(`[Scoring] Phase 2: ${enhanced}/${ranked.length} enhanced with LLM`)
+  console.log(`[Scoring] Phase 2: AI fallback used for ${enhanced}/${ranked.length} candidates`)
 }
 
 export async function enhanceSingleCandidateWithLLM(candidateId: string, jobId: string): Promise<void> {
@@ -312,7 +315,7 @@ export async function enhanceSingleCandidateWithLLM(candidateId: string, jobId: 
     .executeTakeFirst()
 
   if (!candidate || !job) return
-  if (!process.env.GROQ_API_KEY) return
+  if (!isMatchAiEnabled()) return
 
   const existing = await db.selectFrom('ranked_candidates')
     .select('llm_score')
@@ -321,14 +324,16 @@ export async function enhanceSingleCandidateWithLLM(candidateId: string, jobId: 
     .executeTakeFirst()
   if (existing && existing.llm_score && existing.llm_score > 0) return
 
-  const clientContext = job.client_id ? await getClientContextFromDB(job.client_id) : null
   const candVec = await getCandidateVector(candidateId)
   const jobVec = await getJobVector(jobId)
+  // Fallback only: no AI call when the normal score can judge this match.
+  if (!aiFallbackReason(candidate, job, { hasEmbeddings: !!(candVec && jobVec) })) return
+  const clientContext = job.client_id ? await getClientContextFromDB(job.client_id) : null
 
   try {
     await scoreCandidateForJob(candidate, candVec, job, clientContext, jobVec, true)
   } catch (err: any) {
-    console.error(`[Scoring] Phase 2 (single) failed for ${candidate.name}:`, err.message)
+    console.error(`[Scoring] Phase 2 (single) failed for ${candidate.id}:`, err.message)
   }
 }
 
@@ -441,8 +446,9 @@ async function scoreCandidateForJob(
   let clientFit: number | null = null
   if (clientContext) clientFit = computeClientFitScore(candidate, clientContext, job)
 
+  // AI rating only as a fallback, when the normal score can't judge this match.
   let llmEval: LLMEvaluation | null = null
-  if (useLLM) {
+  if (useLLM && aiFallbackReason(candidate, job, { hasEmbeddings: !!(candVector && jobVector) })) {
     try { llmEval = await evaluateCandidateWithLLM(candidate, job) } catch { llmEval = null }
   }
 

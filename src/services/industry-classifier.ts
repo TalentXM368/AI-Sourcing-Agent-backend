@@ -1,4 +1,3 @@
-import OpenAI from 'openai'
 
 export type Industry =
   | 'Technology'
@@ -115,56 +114,16 @@ export function classifyByRules(text: string): { industry: Industry; confidence:
   return { industry: best, confidence: Math.min(bestScore / 15, 1.0) }
 }
 
-const GROQ_CLIENT = process.env.GROQ_API_KEY
-  ? new OpenAI({ apiKey: process.env.GROQ_API_KEY, baseURL: 'https://api.groq.com/openai/v1' })
-  : null
-
+/**
+ * Industry of a candidate or job, by keyword rules.
+ * (Until 2026-12-03 this first sent the top 3,000 characters of the text, which for a
+ * resume means the name, email, phone and address, to Groq. Rules only now.)
+ */
 export async function classifyIndustry(
   text: string,
   skills: string[] = [],
   role?: string
 ): Promise<{ industry: Industry; confidence: number }> {
-  // Try AI classification first
-  if (GROQ_CLIENT) {
-    try {
-      const skillStr = skills.slice(0, 20).join(', ')
-      const truncatedText = text.slice(0, 3000)
-      const prompt = `Classify this candidate/job into ONE industry domain. Return ONLY valid JSON.
-
-Text: ${truncatedText}
-${role ? `Role: ${role}` : ''}
-Skills: ${skillStr}
-
-Return: { "industry": "<Technology|Healthcare|Finance|Manufacturing|E-commerce|Education|Other>" }`
-
-      const response = await GROQ_CLIENT.chat.completions.create({
-        model: 'llama-3.3-70b-versatile',
-        temperature: 0.1,
-        max_tokens: 50,
-        messages: [
-          { role: 'system', content: 'You are an industry classifier. Return ONLY valid JSON with one field "industry".' },
-          { role: 'user', content: prompt },
-        ],
-      })
-
-      const content = response.choices[0]?.message?.content
-      if (content) {
-        let jsonStr = content.trim()
-        if (jsonStr.startsWith('```')) jsonStr = jsonStr.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '')
-        const parsed = JSON.parse(jsonStr)
-        const valid: Industry[] = ['Technology', 'Healthcare', 'Finance', 'Manufacturing', 'E-commerce', 'Education', 'Other']
-        if (valid.includes(parsed.industry)) {
-          return { industry: parsed.industry, confidence: 0.9 }
-        }
-      }
-    } catch (err: any) {
-      // Fall through to rules
-      if (err?.status === 429) {
-        console.warn('[Industry] Groq rate limited, using rules fallback')
-      }
-    }
-  }
-
   // Fallback to rule-based classification
   const combined = `${text} ${role || ''} ${skills.join(' ')}`
   return classifyByRules(combined)

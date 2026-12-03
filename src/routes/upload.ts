@@ -2063,6 +2063,10 @@ const embedDim = parseInt(process.env.EMBEDDING_DIMENSIONS || '1536', 10)
 // Accepts candidate IDs to reparse, or reparse latest N candidates
 
 uploadRouter.post('/reparse-groq', async (req: Request, res: Response) => {
+  // Sends full resume text to Groq, with which there is no data agreement. Off unless explicitly allowed.
+  if (process.env.ALLOW_GROQ_REPARSE !== 'true') {
+    return res.status(410).json({ error: 'Re-parsing with Groq is disabled: it sends full resumes to an external AI service without a data agreement. Use the standard re-parse instead.' })
+  }
   try {
     const candidateIds: string[] | undefined = req.body.candidate_ids
     const limit = (req.body.limit as number) || 15
