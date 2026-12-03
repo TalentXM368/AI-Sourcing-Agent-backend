@@ -13,8 +13,9 @@ const CACHE_MS = 6 * 3600 * 1000;
 
 let cache: { vocab: Map<string, number>; at: number } | null = null;
 
-export async function loadVocabulary(pool: Pool): Promise<Map<string, number> | null> {
-  if (cache && Date.now() - cache.at < CACHE_MS) return cache.vocab;
+let loading: Promise<Map<string, number> | null> | null = null;
+
+async function fetchVocabulary(pool: Pool): Promise<Map<string, number> | null> {
   try {
     const { rows } = await pool.query<{ word: string; df: number }>(`SELECT word, df FROM trust_vocabulary`);
     if (!rows.length) return null;
@@ -22,7 +23,27 @@ export async function loadVocabulary(pool: Pool): Promise<Map<string, number> | 
     return cache.vocab;
   } catch {
     return null; // table not built yet: the typo check is skipped
+  } finally {
+    loading = null;
   }
+}
+
+/**
+ * The word list. Loaded once (about 55k words); when it's older than CACHE_MS the
+ * old copy keeps being used while a fresh one loads in the background.
+ */
+export async function loadVocabulary(pool: Pool): Promise<Map<string, number> | null> {
+  if (cache) {
+    if (Date.now() - cache.at >= CACHE_MS && !loading) loading = fetchVocabulary(pool);
+    return cache.vocab;
+  }
+  loading ??= fetchVocabulary(pool);
+  return loading;
+}
+
+/** Starts loading the word list early (at server start), so the first check doesn't wait for it. */
+export function warmVocabulary(pool: Pool): void {
+  if (!cache && !loading) loading = fetchVocabulary(pool);
 }
 
 /** Recounts word frequencies over every parsed resume and replaces the stored list. */

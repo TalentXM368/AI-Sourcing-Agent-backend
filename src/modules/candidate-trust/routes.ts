@@ -4,9 +4,12 @@ import { pool } from '../../db/index.js';
 import { MAX_CHECK_BATCH, runTrustCheck } from './service.js';
 import { workAuthRouter } from './workauth/routes.js';
 import { deleteWorkAuthData } from './workauth/repository.js';
+import { warmVocabulary } from './online/vocabulary.js';
 
 /** Mounted at /api/trust. */
 export const trustRouter = Router();
+// Opening the Trust Check page starts loading the word list, so the first check doesn't wait for it.
+trustRouter.use((_req, _res, next) => { warmVocabulary(pool); next(); });
 trustRouter.use(workAuthRouter);
 
 const REVIEW_STATUSES = ['unreviewed', 'accepted', 'dismissed', 'false_positive', 'needs_info'] as const;

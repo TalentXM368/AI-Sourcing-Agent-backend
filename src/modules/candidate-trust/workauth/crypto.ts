@@ -6,13 +6,21 @@ import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes }
  * API_KEY_ENCRYPTION_SECRET). Hashes are keyed HMACs, so a stolen hash can't be
  * matched against a list of passport numbers without the secret.
  */
+export const SETUP_ERROR = 'WORKAUTH_SETUP: the server has no encryption secret. Add TRUST_DATA_ENCRYPTION_SECRET (or API_KEY_ENCRYPTION_SECRET) to the backend environment variables and redeploy.';
+
+/** True when details can be stored (an encryption secret is set, or this is a dev machine). */
+export function encryptionReady(): boolean {
+  return !!(process.env.TRUST_DATA_ENCRYPTION_SECRET || process.env.API_KEY_ENCRYPTION_SECRET) || process.env.NODE_ENV !== 'production';
+}
+
+/** Throws a clear error before anything is written when the server can't encrypt. */
+export function assertEncryptionReady(): void {
+  if (!encryptionReady()) throw new Error(SETUP_ERROR);
+}
+
 function secret(): string {
-  const s = process.env.TRUST_DATA_ENCRYPTION_SECRET || process.env.API_KEY_ENCRYPTION_SECRET;
-  if (!s) {
-    if (process.env.NODE_ENV === 'production') throw new Error('Set TRUST_DATA_ENCRYPTION_SECRET to store work authorization details');
-    return 'trust-dev-only-secret-change-me';
-  }
-  return s;
+  assertEncryptionReady();
+  return process.env.TRUST_DATA_ENCRYPTION_SECRET || process.env.API_KEY_ENCRYPTION_SECRET || 'trust-dev-only-secret-change-me';
 }
 
 function key(purpose: 'enc' | 'hash'): Buffer {

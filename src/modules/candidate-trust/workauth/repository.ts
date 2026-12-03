@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'crypto';
 import type { Pool } from 'pg';
 import type { WorkAuthDocType, WorkAuthDocument, WorkAuthFields, WorkAuthView } from '../types.js';
-import { decryptJson, docHash, encryptJson, linkTokenHash, maskTail, newLinkToken } from './crypto.js';
+import { assertEncryptionReady, decryptJson, docHash, encryptJson, linkTokenHash, maskTail, newLinkToken } from './crypto.js';
 import { extractFields, readDocument } from './extract.js';
 import { deletePrivateDocument, uploadPrivateDocument } from './storage.js';
 import { normalizeDocNumber } from './visa.js';
@@ -76,8 +76,9 @@ export async function loadWorkAuth(pool: Pool, ids: string[]): Promise<Map<strin
   for (const id of ids) {
     const row = byId.get(id);
     const documents = docsBy.get(id) ?? [];
-    if (!row && !documents.length) continue;
     const entered = decryptJson<WorkAuthFields>(row?.entered_enc, {});
+    const hasEntered = Object.values(entered).some(v => v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && !v.length));
+    if (!hasEntered && !documents.length && !row?.cbp_result) continue;
     out.set(id, {
       entered, documents, effective: mergeEffective(entered, documents),
       cbp: { result: row?.cbp_result ?? null, notes: row?.cbp_notes ?? null, verifiedAt: row?.cbp_verified_at ? new Date(row.cbp_verified_at).toISOString() : null },
@@ -109,6 +110,7 @@ export async function refreshHashes(pool: Pool, candidateId: string): Promise<vo
 export async function saveEntered(
   pool: Pool, candidateId: string, orgId: string | null, fields: WorkAuthFields, userId: string | null, via: 'recruiter' | 'candidate_link',
 ): Promise<void> {
+  assertEncryptionReady();
   await ensureRow(pool, candidateId, orgId);
   const { rows: [row] } = await pool.query<{ entered_enc: string | null }>(`SELECT entered_enc FROM trust_work_auth WHERE candidate_id = $1`, [candidateId]);
   const next: WorkAuthFields = { ...decryptJson<WorkAuthFields>(row?.entered_enc, {}) };
@@ -141,6 +143,7 @@ export const ALLOWED_MIME = Object.keys(EXT);
 export async function addDocument(
   pool: Pool, p: { candidateId: string; orgId: string | null; docType: WorkAuthDocType; fileName: string; mime: string; buffer: Buffer; userId: string | null; via: 'recruiter' | 'candidate_link' },
 ): Promise<{ id: string; fieldsFound: string[]; textFound: boolean; extracted: WorkAuthFields }> {
+  assertEncryptionReady(); // before the upload, so a failed save leaves no stray file
   const id = randomUUID();
   const [publicId, read] = await Promise.all([
     uploadPrivateDocument(p.buffer, p.orgId, p.candidateId, id, EXT[p.mime] ?? ''),

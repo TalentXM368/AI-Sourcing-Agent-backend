@@ -11,6 +11,7 @@ import {
 } from './repository.js';
 import { signedDocumentUrl } from './storage.js';
 import { CLAIMED_STATUS_LABEL, normalizeClass, parseAdmitUntil, parseDocDate } from './visa.js';
+import { encryptionReady } from './crypto.js';
 
 const CLAIMED = Object.keys(CLAIMED_STATUS_LABEL) as [string, ...string[]];
 const DOC_TYPES = ['i94', 'i94_history', 'ead', 'i797', 'cbp_screenshot', 'other'] as const;
@@ -69,6 +70,7 @@ function decodeFile(f: z.infer<typeof FileSchema>['file']): { buffer: Buffer; mi
 function fail(res: Response, err: unknown, what: string): void {
   if (err instanceof z.ZodError) { res.status(400).json({ error: 'Validation failed', details: err.errors }); return; }
   const msg = String(err);
+  if (msg.includes('WORKAUTH_SETUP')) { res.status(503).json({ error: msg.replace(/^Error: WORKAUTH_SETUP: /, 'Server setup needed: ') }); return; }
   if (msg.includes('UNSUPPORTED')) { res.status(400).json({ error: 'Upload a PDF, PNG, JPG or WEBP file.' }); return; }
   if (msg.includes('TOO_LARGE')) { res.status(400).json({ error: `Files can be up to ${MAX_DOC_BYTES / 1024 / 1024} MB.` }); return; }
   if (/relation "trust_(work_auth|documents|upload_links|access_log)"/.test(msg)) {
@@ -104,7 +106,7 @@ async function recheck(candidateId: string, userId: string | null) {
 
 async function panelState(candidateId: string) {
   const [view, link] = await Promise.all([loadWorkAuth(pool, [candidateId]), latestLink(pool, candidateId)]);
-  return { workAuth: maskedForUi(view.get(candidateId)), link };
+  return { workAuth: maskedForUi(view.get(candidateId)), link, setup: { encryptionReady: encryptionReady() } };
 }
 
 function frontendUrl(): string {

@@ -381,33 +381,47 @@ export async function saveResults(
   const client: PoolClient = await pool.connect();
   try {
     await client.query('BEGIN');
-    for (const r of results) {
-      for (const s of r.signals) {
-        await client.query(
-          `INSERT INTO trust_signals (
-             id, run_id, candidate_id, organization_id, section, signal_type, severity, engine, rule_version,
-             fingerprint, title, explanation, evidence, related_candidate_ids, status, last_seen_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, 'rule', $8, $9, $10, $11, $12, $13, 'open', NOW())
-           ON CONFLICT (candidate_id, fingerprint) DO UPDATE SET
-             run_id = EXCLUDED.run_id, severity = EXCLUDED.severity, rule_version = EXCLUDED.rule_version,
-             title = EXCLUDED.title, explanation = EXCLUDED.explanation, evidence = EXCLUDED.evidence,
-             related_candidate_ids = EXCLUDED.related_candidate_ids, status = 'open',
-             last_seen_at = NOW(), updated_at = NOW()`,
-          [randomUUID(), runId, r.candidateId, orgOf(r.candidateId), s.section, s.signalType, s.severity,
-            TRUST_RULE_VERSION, s.fingerprint, s.title, s.explanation, JSON.stringify(s.evidence), s.relatedCandidateIds],
-        );
-      }
+    // All findings in one statement (each was a separate round trip before).
+    const sig = results.flatMap(r => r.signals.map(s => ({ r, s })));
+    if (sig.length) {
       await client.query(
-        `UPDATE trust_signals SET status = 'resolved', updated_at = NOW()
-         WHERE candidate_id = $1 AND status = 'open' AND engine = 'rule'
-           AND section = ANY($2) AND NOT (fingerprint = ANY($3))`,
-        [r.candidateId, r.sections, r.signals.map(s => s.fingerprint)],
-      );
-      await client.query(
-        `UPDATE trust_candidates SET checklist = $2, compared_against = $3, verdict = $4, remark = $5, jobs_compared = $6 WHERE candidate_id = $1`,
-        [r.candidateId, JSON.stringify(r.checklist), comparedAgainst ?? null, r.verdict, r.remark, JSON.stringify(jobsOf(r.candidateId))],
+        `INSERT INTO trust_signals (
+           id, run_id, candidate_id, organization_id, section, signal_type, severity, engine, rule_version,
+           fingerprint, title, explanation, evidence, related_candidate_ids, status, last_seen_at)
+         SELECT x.id, $1, x.candidate_id, x.org, x.section, x.signal_type, x.severity, 'rule', $2,
+                x.fingerprint, x.title, x.explanation, x.evidence::jsonb,
+                ARRAY(SELECT jsonb_array_elements_text(x.related::jsonb))::uuid[], 'open', NOW()
+         FROM unnest($3::uuid[], $4::uuid[], $5::uuid[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::text[], $13::text[])
+           AS x(id, candidate_id, org, section, signal_type, severity, fingerprint, title, explanation, evidence, related)
+         ON CONFLICT (candidate_id, fingerprint) DO UPDATE SET
+           run_id = EXCLUDED.run_id, severity = EXCLUDED.severity, rule_version = EXCLUDED.rule_version,
+           title = EXCLUDED.title, explanation = EXCLUDED.explanation, evidence = EXCLUDED.evidence,
+           related_candidate_ids = EXCLUDED.related_candidate_ids, status = 'open',
+           last_seen_at = NOW(), updated_at = NOW()`,
+        [runId, TRUST_RULE_VERSION,
+          sig.map(() => randomUUID()), sig.map(x => x.r.candidateId), sig.map(x => orgOf(x.r.candidateId)),
+          sig.map(x => x.s.section), sig.map(x => x.s.signalType), sig.map(x => x.s.severity), sig.map(x => x.s.fingerprint),
+          sig.map(x => x.s.title), sig.map(x => x.s.explanation), sig.map(x => JSON.stringify(x.s.evidence)),
+          sig.map(x => JSON.stringify(x.s.relatedCandidateIds))],
       );
     }
+    // Open findings of the checked sections that this run no longer produces → resolved.
+    await client.query(
+      `UPDATE trust_signals ts SET status = 'resolved', updated_at = NOW()
+       FROM unnest($1::uuid[], $2::text[], $3::text[]) AS x(candidate_id, sections, fingerprints)
+       WHERE ts.candidate_id = x.candidate_id AND ts.status = 'open' AND ts.engine = 'rule'
+         AND ts.section = ANY(x.sections::text[]) AND NOT (ts.fingerprint = ANY(x.fingerprints::text[]))`,
+      [results.map(r => r.candidateId), results.map(r => `{${r.sections.join(',')}}`),
+        results.map(r => `{${r.signals.map(s => `"${s.fingerprint.replace(/["\\]/g, '\\$&')}"`).join(',')}}`)],
+    );
+    await client.query(
+      `UPDATE trust_candidates tc SET checklist = x.checklist::jsonb, compared_against = $6, verdict = x.verdict, remark = x.remark,
+         jobs_compared = x.jobs::jsonb
+       FROM unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[]) AS x(candidate_id, checklist, verdict, remark, jobs)
+       WHERE tc.candidate_id = x.candidate_id`,
+      [results.map(r => r.candidateId), results.map(r => JSON.stringify(r.checklist)), results.map(r => r.verdict),
+        results.map(r => r.remark), results.map(r => JSON.stringify(jobsOf(r.candidateId))), comparedAgainst ?? null],
+    );
     // Refresh the queue's per-candidate counts (dismissed / false-positive signals don't count).
     await client.query(
       `UPDATE trust_candidates tc SET
