@@ -201,3 +201,39 @@ describe('work authorization checks', () => {
     expect(r.verdict).toBe('LOOKS GENUINE');
   });
 });
+
+describe('CBP result page (saved by the recruiter)', () => {
+  const candidate: WorkAuthFields = { i94Number: '987654321A1', classOfAdmission: 'H1B', admitUntil: '2027-09-30', firstName: 'Priya Devi', lastName: 'Sharma', passportNumber: 'Z1234567' };
+
+  it('reads the CBP page and "no record" pages', async () => {
+    const { parseCbpResult } = await import('../workauth/extract.js');
+    expect(parseCbpResult('Most Recent I-94\nAdmission I-94 Record Number: 987654321A1\nClass of Admission: H1B')).toMatchObject({ i94Number: '987654321A1', classOfAdmission: 'H1B' });
+    expect(parseCbpResult('Get Most Recent I-94\nWe were unable to find a record for the information provided.')).toEqual({ cbpNoRecord: true });
+  });
+
+  it('matches when the record agrees', async () => {
+    const { compareWithCbp } = await import('../workauth/cbp-compare.js');
+    const r = compareWithCbp({ i94Number: '987654321A1', classOfAdmission: 'H1B', admitUntil: '2027-09-30', firstName: 'PRIYA', lastName: 'SHARMA' }, candidate);
+    expect(r.result).toBe('match');
+    expect(r.compared).toEqual(['I-94 number', 'class of admission', 'admit-until date', 'last name', 'first name']);
+  });
+
+  it("doesn't match when the class differs, and hides sensitive values", async () => {
+    const { compareWithCbp } = await import('../workauth/cbp-compare.js');
+    const r = compareWithCbp({ i94Number: '111222333B4', classOfAdmission: 'B2', lastName: 'SHARMA' }, candidate);
+    expect(r.result).toBe('mismatch');
+    expect(r.differences).toEqual([{ field: 'I-94 number' }, { field: 'class of admission', cbp: 'B2', candidate: 'H1B' }]);
+    expect(r.note).not.toContain('111222333B4');
+  });
+
+  it('no record found, and too little to decide', async () => {
+    const { compareWithCbp } = await import('../workauth/cbp-compare.js');
+    expect(compareWithCbp({ cbpNoRecord: true }, candidate).result).toBe('not_found');
+    expect(compareWithCbp({ lastName: 'SHARMA' }, candidate).result).toBeNull();
+  });
+
+  it("the saved CBP page never fills the candidate's own details", () => {
+    const cbpDoc: WorkAuthDocument = { id: 'c1', docType: 'cbp_screenshot', fileName: 'cbp.pdf', uploadedAt: '2026-12-03', textFound: true, extracted: { classOfAdmission: 'B2' }, pdfInfo: {} };
+    expect(mergeEffective({}, [cbpDoc])).toEqual({});
+  });
+});

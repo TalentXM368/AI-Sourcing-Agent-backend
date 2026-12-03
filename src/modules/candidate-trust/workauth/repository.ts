@@ -16,7 +16,8 @@ const DOC_PRIORITY: Record<WorkAuthDocType, number> = { i94: 0, i797: 1, ead: 2,
 /** Typed values win; empty fields are filled from documents (I-94 first, then I-797, EAD, history). */
 export function mergeEffective(entered: WorkAuthFields, docs: WorkAuthDocument[]): WorkAuthFields {
   const out: WorkAuthFields = { ...entered };
-  const ordered = [...docs].sort((a, b) => DOC_PRIORITY[a.docType] - DOC_PRIORITY[b.docType] || b.uploadedAt.localeCompare(a.uploadedAt));
+  // The saved CBP result is what we compare against, never a source of the candidate's details.
+  const ordered = docs.filter(d => d.docType !== 'cbp_screenshot').sort((a, b) => DOC_PRIORITY[a.docType] - DOC_PRIORITY[b.docType] || b.uploadedAt.localeCompare(a.uploadedAt));
   for (const d of ordered) {
     for (const [k, v] of Object.entries(d.extracted) as Array<[keyof WorkAuthFields, any]>) {
       const cur = out[k];

@@ -96,6 +96,15 @@ export function parseTravelHistory(text: string): TravelEvent[] {
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
+const NO_RECORD = /no\s+record|unable\s+to\s+(find|locate)|record\s+(was\s+)?not\s+found|could\s+not\s+(be\s+)?(found|located)|not\s+able\s+to\s+find/i;
+
+/** The CBP website's result page, saved by the recruiter: the I-94 record, or "no record found". */
+export function parseCbpResult(text: string): WorkAuthFields {
+  const f = parseI94(text);
+  if (!f.i94Number && NO_RECORD.test(text)) return { cbpNoRecord: true };
+  return f;
+}
+
 /** EAD card (Form I-766). */
 export function parseEad(text: string): WorkAuthFields {
   const category = after(text, /Category/i, /\b([ACac]\s?\d{2}\s?[A-Za-z]?)\b/)?.replace(/\s/g, '').toUpperCase();
@@ -136,6 +145,7 @@ export function extractFields(docType: WorkAuthDocType, text: string): WorkAuthF
     }
     case 'ead': return parseEad(text);
     case 'i797': return parseI797(text);
+    case 'cbp_screenshot': return parseCbpResult(text);
     default: return {};
   }
 }

@@ -12,6 +12,7 @@ import {
 import { signedDocumentUrl } from './storage.js';
 import { CLAIMED_STATUS_LABEL, normalizeClass, parseAdmitUntil, parseDocDate } from './visa.js';
 import { encryptionReady } from './crypto.js';
+import { compareWithCbp, type CbpComparison } from './cbp-compare.js';
 
 const CLAIMED = Object.keys(CLAIMED_STATUS_LABEL) as [string, ...string[]];
 const DOC_TYPES = ['i94', 'i94_history', 'ead', 'i797', 'cbp_screenshot', 'other'] as const;
@@ -172,8 +173,18 @@ workAuthRouter.post('/candidates/:id/work-auth/documents', async (req, res) => {
       candidateId: c.id, orgId: c.organization_id, docType: body.doc_type, fileName: body.file.name, mime, buffer,
       userId: req.auth?.id ?? null, via: 'recruiter',
     });
+    // A saved CBP result page is compared with the candidate's details and sets the CBP result.
+    let cbp: CbpComparison | null = null;
+    if (body.doc_type === 'cbp_screenshot') {
+      const view = (await loadWorkAuth(pool, [c.id])).get(c.id);
+      cbp = compareWithCbp(doc.extracted, view?.effective ?? {});
+      if (cbp.result) {
+        await saveCbpResult(pool, c.id, c.organization_id, cbp.result, `Compared automatically from "${body.file.name}": ${cbp.note}`, req.auth?.id ?? null);
+        await logAccess(pool, c.id, req.auth?.id ?? null, 'cbp_result', `${cbp.result} (auto)`);
+      }
+    }
     const summary = await recheck(c.id, req.auth?.id ?? null);
-    res.json({ document: { id: doc.id, fieldsFound: doc.fieldsFound, textFound: doc.textFound }, ...(await panelState(c.id)), summary });
+    res.json({ document: { id: doc.id, fieldsFound: doc.fieldsFound, textFound: doc.textFound }, cbp, ...(await panelState(c.id)), summary });
   } catch (err) { fail(res, err, 'upload document'); }
 });
 

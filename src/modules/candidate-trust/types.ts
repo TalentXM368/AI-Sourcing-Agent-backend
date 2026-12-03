@@ -150,6 +150,8 @@ export interface WorkAuthFields {
   i797ValidUntil?: string | null;
   /** I-94 number printed on the I-797 (a change of status inside the US). */
   i797I94Number?: string | null;
+  /** Only on a saved CBP result page: CBP said no record was found. */
+  cbpNoRecord?: boolean | null;
   travelHistory?: TravelEvent[] | null;
 }
 

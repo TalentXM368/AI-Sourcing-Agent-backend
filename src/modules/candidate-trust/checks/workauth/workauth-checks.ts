@@ -221,7 +221,9 @@ export function workAuthChecks(c: TrustCandidate, now: Date = new Date()): Trust
       { others: others.map(o => ({ id: o.candidateId, name: o.name, kind: o.kind })) }, others.map(o => o.candidateId)));
   }
 
-  for (const d of wa.documents) {
+  // The recruiter's saved CBP page is not a candidate document: it isn't checked for editing or conflicts.
+  const candidateDocs = wa.documents.filter(d => d.docType !== 'cbp_screenshot');
+  for (const d of candidateDocs) {
     const tool = [d.pdfInfo.producer, d.pdfInfo.creator].filter(Boolean).join(' / ');
     const cbpPrintout = d.docType === 'i94' || d.docType === 'i94_history';
     if (tool && (EDITOR.test(tool) || (cbpPrintout && PDF_EDITOR.test(tool)))) {
@@ -237,7 +239,7 @@ export function workAuthChecks(c: TrustCandidate, now: Date = new Date()): Trust
   }
 
   const conflicts: Array<{ field: string; document: string; entered?: unknown; read?: unknown }> = [];
-  for (const d of wa.documents) {
+  for (const d of candidateDocs) {
     for (const [field, label] of COMPARED) {
       const a = comparable(field, wa.entered[field]);
       const b = comparable(field, d.extracted[field]);
