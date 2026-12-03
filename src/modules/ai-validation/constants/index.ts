@@ -55,7 +55,7 @@ export const AI_ENRICHABLE_FIELDS = [
   'enrichment.summary',
 ] as const;
 
-export const PROVIDER_PRIORITY = (process.env.AI_PROVIDER_PRIORITY || 'openai,gemini,groq,claude')
+export const PROVIDER_PRIORITY = (process.env.AI_PROVIDER_PRIORITY || 'openai,gemini,claude')
   .split(',')
   .map(p => p.trim());
 

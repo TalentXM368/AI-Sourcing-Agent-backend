@@ -24,7 +24,7 @@ export const RECRUITER_CONSTANTS: RecruiterConfig = {
     notRecommended: 0,
   },
 
-  providerPriority: (process.env.RECRUITER_AI_PROVIDER_PRIORITY || 'openai,claude,gemini,groq')
+  providerPriority: (process.env.RECRUITER_AI_PROVIDER_PRIORITY || 'openai,claude,gemini')
     .split(',')
     .map(p => p.trim()),
 
