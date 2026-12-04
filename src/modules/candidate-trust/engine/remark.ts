@@ -75,7 +75,7 @@ export function buildRemark(
     parts.push(`${skipped.length} of ${core.length} checks couldn't run because the resume is missing details or couldn't be read.`);
   }
 
-  if (c.workAuth && !c.workAuth.cbp.result && !checklist.some(i => i.id === 'wa_details')) {
+  if (c.workAuth && !c.workAuth.cbp.result && checklist.some(i => i.id === 'wa_cbp' && i.status === 'skipped' && !i.detail.startsWith('Not needed'))) {
     parts.push('Work authorization has not been verified on the CBP I-94 website yet.');
   }
 

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { pool } from '../../db/index.js';
 import { MAX_CHECK_BATCH, runTrustCheck } from './service.js';
 import { workAuthRouter } from './workauth/routes.js';
-import { deleteWorkAuthData } from './workauth/repository.js';
+import { clearWorkAuth } from './workauth/repository.js';
 import { warmVocabulary } from './online/vocabulary.js';
 
 /** Mounted at /api/trust. */
@@ -53,14 +53,14 @@ trustRouter.post('/check', async (req: Request, res: Response) => {
 
 // ─── DELETE /api/trust/candidates  { candidate_ids } ───────────
 // Removes candidates from Trust Check: their findings, checklist, work-authorization
-// details and documents. The candidate record itself stays in the database.
+// record. The candidate record itself stays in the database.
 const RemoveSchema = z.object({ candidate_ids: z.array(z.string().uuid()).min(1).max(500) });
 
 trustRouter.delete('/candidates', async (req: Request, res: Response) => {
   try {
     const ids = await scopeToOrg(req, RemoveSchema.parse(req.body).candidate_ids);
     if (!ids.length) { res.status(404).json({ error: 'No matching candidates' }); return; }
-    const documents = await deleteWorkAuthData(pool, ids);
+    await clearWorkAuth(pool, ids);
     const client = await pool.connect();
     let removed = 0;
     try {
@@ -74,7 +74,7 @@ trustRouter.delete('/candidates', async (req: Request, res: Response) => {
     } finally {
       client.release();
     }
-    res.json({ removed, documentsDeleted: documents });
+    res.json({ removed });
   } catch (err) { handleError(res, err, 'remove candidates from Trust Check'); }
 });
 

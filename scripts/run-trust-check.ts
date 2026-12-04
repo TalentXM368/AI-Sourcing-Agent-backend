@@ -30,11 +30,11 @@ import {
   TRUST_RULE_VERSION, type TrustSection, type TrustSignal,
 } from '../src/modules/candidate-trust/index.js';
 import { buildVocabulary } from '../src/modules/candidate-trust/online/vocabulary.js';
-import { purgeExpiredDocuments } from '../src/modules/candidate-trust/workauth/repository.js';
 
 const MIGRATIONS = [
   resolve(__dirname, '../prisma/migrations/20261125120000_candidate_trust/migration.sql'),
   resolve(__dirname, '../prisma/migrations/20261130120000_trust_work_auth/migration.sql'),
+  resolve(__dirname, '../prisma/migrations/20261204120000_trust_work_auth_light/migration.sql'),
 ];
 const SAMPLES_PER_TYPE = 15;
 
@@ -64,8 +64,6 @@ async function vocabulary(): Promise<void> {
 async function nightly(): Promise<void> {
   await fingerprints();
   await vocabulary();
-  const purged = await purgeExpiredDocuments(pool).catch(err => { log(`document purge skipped: ${String(err).slice(0, 120)}`); return 0; });
-  if (purged) log(`deleted ${purged} work-authorization document(s) past retention`);
   const r = await recheckTrackedCandidates(pool, (done, total) => log(`re-checked ${done}/${total}`));
   log(`nightly re-check done: ${r.checked} candidate(s), ${r.signals} signal(s)`);
 }

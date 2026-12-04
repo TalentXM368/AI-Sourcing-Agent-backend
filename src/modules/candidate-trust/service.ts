@@ -63,7 +63,7 @@ export async function runTrustCheck(
     sections.includes('workauth')
       ? loadWorkAuth(pool, parsed.map(r => r.id)).catch(err => {
         // Tables not migrated yet: run the other sections as before.
-        if (!/relation "trust_(work_auth|documents)"/.test(String(err))) throw err;
+        if (!/relation "trust_work_auth"/.test(String(err))) throw err;
         return new Map();
       })
       : Promise.resolve(new Map()),
