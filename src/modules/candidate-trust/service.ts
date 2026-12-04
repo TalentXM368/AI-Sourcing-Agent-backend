@@ -36,15 +36,14 @@ export async function runTrustCheck(
 ): Promise<TrustCheckSummary> {
   const ids = [...new Set(candidateIds)].slice(0, MAX_CHECK_BATCH);
   const sections = opts.sections ?? ['fake', 'resume', 'workauth'];
+  // New resumes get their comparison keys in the background, so the check doesn't wait.
+  if (opts.trigger !== 'nightly') catchUpFingerprints(pool);
 
   // Independent steps run together (each is a database round trip).
-  const [, , rows, fresh, poolSize] = await Promise.all([
+  const [, rows, fresh, poolSize] = await Promise.all([
     opts.enroll !== false && opts.trigger !== 'nightly'
       ? enrollCandidates(pool, ids, opts.trigger as Exclude<TrustTrigger, 'nightly'>, opts.requestedBy ?? null, opts.jobId ?? null)
       : Promise.resolve(),
-    // Catch up on candidates imported since the last refresh, so new resumes are compared too.
-    // (The nightly script refreshes everything; this only covers the gap during the day.)
-    refreshStaleFingerprints(pool, { limit: 100, onlyNew: true }),
     // More resume text for the candidates being checked (for comparing with job descriptions).
     loadCandidates(pool, ids, 12000),
     freshFingerprintIds(pool, ids),
@@ -55,21 +54,24 @@ export async function runTrustCheck(
   const targets = parsed.map(r => ({ ...toTrustCandidate(r), text: r.raw_text ?? '' }));
   const stale = parsed.filter(r => !fresh.has(r.id));
 
-  const [runId, , , jobsById, versionsById, vocab, workAuthById] = await Promise.all([
+  const [runId, , , jobsById, versionsById, workAuthById] = await Promise.all([
     startRun(pool, opts.trigger, sections, opts.requestedBy),
     markCandidates(pool, notParsed, 'not_parsed'),
     writeFingerprints(pool, stale),
     loadJobsFor(pool, parsed.map(r => r.id)),
     loadPreviousVersions(pool, parsed),
-    loadVocabulary(pool),
     sections.includes('workauth')
       ? loadWorkAuth(pool, parsed.map(r => r.id)).catch(err => {
         // Tables not migrated yet: run the other sections as before.
-        if (!/relation "trust_(work_auth|documents)"/.test(String(err))) throw err;
+        if (!/relation "trust_work_auth"/.test(String(err))) throw err;
         return new Map();
       })
       : Promise.resolve(new Map()),
+    // Keep this resume as a version, so a later re-upload can be compared with it.
+    recordResumeVersions(pool, parsed, opts.trigger).catch(err => console.error('[trust] version save failed:', String(err))),
   ]);
+  // The word list is only needed to spot JD typos, so it's loaded only when a JD is linked (cached for an hour).
+  const vocab = [...jobsById.values()].some(list => list.length) ? await loadVocabulary(pool) : null;
   // Each JD's typos are worked out once (against the resume word list) and shared.
   const typosByJob = new Map<string, string[]>();
   for (const list of jobsById.values()) {
@@ -83,8 +85,6 @@ export async function runTrustCheck(
     t.previousVersions = versionsById.get(t.id) ?? [];
     t.workAuth = workAuthById.get(t.id) ?? null;
   }
-  // Keep this resume as a version, so a later re-upload can be compared with it.
-  await recordResumeVersions(pool, parsed, opts.trigger).catch(err => console.error('[trust] version save failed:', String(err)));
   const bySeverity = { high: 0, medium: 0, low: 0, info: 0 };
   let signals = 0;
   try {
@@ -126,6 +126,21 @@ function sameperson(t: TrustCandidate, index: IdentityIndex): ResumeSnapshot[] {
     }
   }
   return out.slice(0, 3);
+}
+
+let catchUp: { running: boolean; at: number } = { running: false, at: 0 };
+const CATCH_UP_EVERY_MS = 2 * 60 * 1000;
+
+/**
+ * Gives recently imported resumes their comparison keys, without making the check wait.
+ * Runs at most once every 2 minutes; the nightly job refreshes everything.
+ */
+function catchUpFingerprints(pool: Pool): void {
+  if (catchUp.running || Date.now() - catchUp.at < CATCH_UP_EVERY_MS || process.env.TRUST_FINGERPRINT_CATCHUP === 'off') return;
+  catchUp = { running: true, at: Date.now() };
+  refreshStaleFingerprints(pool, { limit: 300, onlyNew: true })
+    .catch(err => console.error('[trust] fingerprint catch-up failed:', String(err).slice(0, 200)))
+    .finally(() => { catchUp.running = false; });
 }
 
 /** Ids whose stored fingerprints are already up to date (no need to rewrite them). */

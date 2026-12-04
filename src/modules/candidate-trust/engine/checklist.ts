@@ -180,7 +180,7 @@ export function buildChecklist(
       versions.length ? null : 'No earlier version of this resume on file');
   }
 
-  if (sections.includes('workauth')) items.push(...workAuthChecklist(c, signals, now));
+  if (sections.includes('workauth')) items.push(...workAuthChecklist(c, signals));
 
   return items;
 }

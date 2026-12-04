@@ -34,22 +34,8 @@ export type TrustSignalType =
   | 'jd_title_mirrored'
   // Resume vs. earlier versions of the same person's resume
   | 'resume_version_changes'
-  // Work authorization (I-94 and related documents)
-  | 'workauth_cbp_failed'
-  | 'workauth_i94_format'
-  | 'workauth_not_work_authorized'
-  | 'workauth_ead_missing'
-  | 'workauth_ead_expired'
-  | 'workauth_claim_mismatch'
-  | 'workauth_status_changed'
-  | 'workauth_expired'
-  | 'workauth_expiring'
-  | 'workauth_name_mismatch'
-  | 'workauth_us_work_outside_us'
-  | 'workauth_shared_document'
-  | 'workauth_document_edited'
-  | 'workauth_entered_vs_document'
-  | 'workauth_i797_employer';
+  // Work authorization: the recruiter's check on the CBP I-94 website
+  | 'workauth_cbp_failed';
 
 /** A job description a candidate is being checked against. */
 export interface JobRef {
@@ -115,66 +101,19 @@ export interface TrustCandidate {
 }
 
 // ─── Work authorization (I-94) ───────────────────────────────
+// Light version: the recruiter checks the I-94 on the official CBP website and records
+// what it showed. No documents, passport numbers or dates of birth are stored.
 
 export type ClaimedStatus =
   | 'us_citizen' | 'green_card' | 'gc_ead' | 'h1b' | 'h4_ead' | 'l1' | 'l2' | 'f1_opt' | 'f1_stem_opt'
   | 'f1_cpt' | 'tn' | 'e3' | 'j1' | 'o1' | 'other';
 
-export interface TravelEvent {
-  /** yyyy-mm-dd */
-  date: string;
-  type: 'arrival' | 'departure';
-  port?: string | null;
-}
+export type CbpResult = 'match' | 'mismatch' | 'not_found';
 
-/** Every work-authorization detail we can hold. Dates are yyyy-mm-dd. */
-export interface WorkAuthFields {
-  claimedStatus?: ClaimedStatus | null;
-  firstName?: string | null;
-  lastName?: string | null;
-  dateOfBirth?: string | null;
-  passportNumber?: string | null;
-  passportCountry?: string | null;
-  i94Number?: string | null;
-  classOfAdmission?: string | null;
-  /** yyyy-mm-dd, or 'D/S' (duration of status). */
-  admitUntil?: string | null;
-  mostRecentEntry?: string | null;
-  eadCategory?: string | null;
-  eadValidFrom?: string | null;
-  eadValidUntil?: string | null;
-  i797ReceiptNumber?: string | null;
-  i797Class?: string | null;
-  i797Petitioner?: string | null;
-  i797ValidFrom?: string | null;
-  i797ValidUntil?: string | null;
-  /** I-94 number printed on the I-797 (a change of status inside the US). */
-  i797I94Number?: string | null;
-  travelHistory?: TravelEvent[] | null;
-}
-
-export type WorkAuthDocType = 'i94' | 'i94_history' | 'ead' | 'i797' | 'cbp_screenshot' | 'other';
-
-export interface WorkAuthDocument {
-  id: string;
-  docType: WorkAuthDocType;
-  fileName: string;
-  uploadedAt: string;
-  textFound: boolean;
-  extracted: WorkAuthFields;
-  pdfInfo: { producer?: string; creator?: string; created?: string; modified?: string };
-}
-
-/** What the work-authorization checks see for one candidate. */
+/** What the work-authorization check sees for one candidate. */
 export interface WorkAuthView {
-  /** What was typed in (by the recruiter or the candidate). */
-  entered: WorkAuthFields;
-  documents: WorkAuthDocument[];
-  /** Typed value, else the value read from a document. */
-  effective: WorkAuthFields;
-  cbp: { result: 'match' | 'mismatch' | 'not_found' | null; notes: string | null; verifiedAt: string | null };
-  /** Other candidates (same organization) with the same I-94 or passport number. */
-  sharedWith: Array<{ candidateId: string; name: string; kind: 'i94' | 'passport' }>;
+  claimedStatus: ClaimedStatus | null;
+  cbp: { result: CbpResult | null; notes: string | null; verifiedAt: string | null; verifiedBy: string | null };
 }
 
 export interface TrustSignal {

@@ -34,7 +34,6 @@ import { gmailIngestionCronRouter } from './routes/gmail-ingestion-cron.js'
 import { createProcessingRouter } from './routes/processing.js'
 import { createAIEvaluationRouter } from './routes/ai-evaluation.js'
 import { trustRouter } from './modules/candidate-trust/routes.js'
-import { publicWorkAuthRouter } from './modules/candidate-trust/workauth/routes.js'
 import { loadMatchingModeFromDB } from './services/pipeline-toggle.js'
 import { authRouter } from './routes/auth.js'
 import { accountRouter } from './routes/account.js'
@@ -71,8 +70,6 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }))
 app.use('/api/health', healthRouter)
 app.use('/api/auth', authRouter)
 app.use('/api/cron/gmail-ingestion', gmailIngestionCronRouter)
-// Candidate document links (no login; the one-time token is the key).
-app.use('/api/public/work-auth', publicWorkAuthRouter)
 app.use(attachAuth)
 app.use('/api', requireAuth)
 app.use('/api', accountRouter)

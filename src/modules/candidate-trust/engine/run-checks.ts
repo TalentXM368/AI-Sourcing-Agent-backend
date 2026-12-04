@@ -35,7 +35,7 @@ export function evaluateCandidate(
   if (sections.includes('resume')) {
     signals.push(...timelineChecks(c, now), ...experienceClaimCheck(c, now), ...jdChecks(c, now));
   }
-  if (sections.includes('workauth')) signals.push(...workAuthChecks(c, now));
+  if (sections.includes('workauth')) signals.push(...workAuthChecks(c));
   const checklist = buildChecklist(c, signals, sections, comparedAgainst, now);
   const verdict = verdictFor(signals, checklist);
   return { candidateId: c.id, sections, signals, checklist, verdict, remark: buildRemark(c, verdict, checklist, comparedAgainst) };
